@@ -5,11 +5,23 @@ Local TypeScript backend for reviewing TradingView supply/demand setup alerts.
 ## Run Locally
 
 ```bash
-npm install
-npm run dev
+pnpm install
+pnpm dev
 ```
 
 The server listens on `http://localhost:8787` by default.
+
+To expose the local webhook endpoint through ngrok, keep the dev server running and start the tunnel in a second terminal:
+
+```bash
+pnpm tunnel
+```
+
+Use the forwarded `https://...ngrok-free.app` URL as the TradingView webhook base URL:
+
+```txt
+https://<your-ngrok-url>/webhooks/tradingview
+```
 
 ## Endpoints
 

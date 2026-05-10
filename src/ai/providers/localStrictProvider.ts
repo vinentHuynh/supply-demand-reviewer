@@ -11,29 +11,44 @@ export class LocalStrictProvider implements SetupReviewProvider {
     const reasonsAgainst: string[] = [];
     const reasonsFor: string[] = [];
     const rr = calculateRiskReward(setup);
+    const tapeAlignment = setup.tape?.alignment ?? "unknown";
+    const rejectionStrength = setup.rejection?.strength ?? "weak";
+    const zoneQualityMissing = setup.zone.qualityScore === undefined;
+    const freshnessConflict = setup.zone.freshness === "fresh" && setup.zone.touchCount !== undefined && setup.zone.touchCount > 0;
+    const impreciseEntry =
+      (setup.entry !== undefined && setup.zone.type === "demand" && setup.side === "long" && setup.entry > setup.zone.high) ||
+      (setup.entry !== undefined && setup.zone.type === "supply" && setup.side === "short" && setup.entry < setup.zone.low);
 
     let score = 55;
+
+    if (zoneQualityMissing) {
+      score -= 8;
+      reasonsAgainst.push("Zone quality is not validated by structured quality data.");
+    }
 
     if (!setup.zone.freshness || setup.zone.freshness !== "fresh") {
       score -= 12;
       reasonsAgainst.push("Zone freshness is not confirmed as fresh.");
+    } else if (freshnessConflict) {
+      score -= 6;
+      reasonsAgainst.push("Freshness conflicts with touch count above zero.");
     } else {
       score += 8;
       reasonsFor.push("Zone is marked fresh.");
     }
 
-    if (!setup.rejection?.strength || setup.rejection.strength === "weak") {
+    if (rejectionStrength === "weak") {
       score -= 15;
       reasonsAgainst.push("Rejection quality is weak or missing.");
     } else {
-      score += setup.rejection.strength === "strong" ? 12 : 6;
-      reasonsFor.push(`Rejection is marked ${setup.rejection.strength}.`);
+      score += rejectionStrength === "strong" ? 12 : 6;
+      reasonsFor.push(`Rejection is marked ${rejectionStrength}.`);
     }
 
-    if (setup.tape?.alignment === "against") {
+    if (tapeAlignment === "against") {
       score -= 18;
       reasonsAgainst.push("Tape alignment is against the setup.");
-    } else if (setup.tape?.alignment === "aligned") {
+    } else if (tapeAlignment === "aligned") {
       score += 10;
       reasonsFor.push("Tape alignment supports the setup.");
     } else {
@@ -56,6 +71,24 @@ export class LocalStrictProvider implements SetupReviewProvider {
       reasonsAgainst.push("Entry, stop, or target is missing, so execution clarity is incomplete.");
     }
 
+    if (setup.entry !== undefined && setup.zone.type === "demand" && setup.side === "long" && setup.entry > setup.zone.high) {
+      score -= 5;
+      reasonsAgainst.push("Entry is above the demand zone high, reducing location precision.");
+    }
+
+    if (setup.entry !== undefined && setup.zone.type === "supply" && setup.side === "short" && setup.entry < setup.zone.low) {
+      score -= 5;
+      reasonsAgainst.push("Entry is below the supply zone low, reducing location precision.");
+    }
+
+    if ((tapeAlignment === "neutral" || tapeAlignment === "unknown") && rejectionStrength !== "strong") {
+      score = Math.min(score, 70);
+    }
+
+    if (zoneQualityMissing) {
+      score = Math.min(score, 65);
+    }
+
     const boundedScore = Math.max(0, Math.min(100, score));
     const verdict = boundedScore >= 78 ? "pass" : boundedScore >= 55 ? "watch" : "reject";
 
@@ -73,12 +106,12 @@ export class LocalStrictProvider implements SetupReviewProvider {
       reasonsFor,
       checklist: {
         zoneQuality: {
-          score: setup.zone.qualityScore ?? 5,
+          score: setup.zone.qualityScore ?? 3,
           notes: setup.zone.notes ?? "Zone quality needs explicit metrics from Pine."
         },
         freshness: {
-          score: setup.zone.freshness === "fresh" ? 8 : 4,
-          notes: setup.zone.freshness ?? "Freshness not supplied."
+          score: setup.zone.freshness === "fresh" ? (freshnessConflict ? 5 : 8) : setup.zone.freshness === "tested" ? 4 : 3,
+          notes: freshnessConflict ? "Freshness conflicts with touch count." : setup.zone.freshness ?? "Freshness not supplied."
         },
         rejectionQuality: {
           score: setup.rejection?.strength === "strong" ? 8 : setup.rejection?.strength === "moderate" ? 6 : 3,
@@ -89,7 +122,7 @@ export class LocalStrictProvider implements SetupReviewProvider {
           notes: setup.tape?.notes ?? "Tape context is limited."
         },
         riskReward: {
-          score: rr ? Math.min(10, Math.round(rr * 3)) : 2,
+          score: rr ? (rr >= 3 ? 9 : rr >= 2 ? 8 : rr >= 1.5 ? 6 : 3) : 2,
           notes: rr ? `${rr}:1 derived or supplied risk/reward.` : "Risk/reward could not be derived."
         },
         marketStructure: {
@@ -97,17 +130,17 @@ export class LocalStrictProvider implements SetupReviewProvider {
           notes: setup.marketStructure?.notes ?? "Market structure context is limited."
         },
         chopVsImpulse: {
-          score: 5,
+          score: 3,
           notes: "No explicit chop or impulse metric supplied."
         },
         executionClarity: {
-          score: setup.entry && setup.stopLoss && setup.targets.length > 0 ? 7 : 3,
+          score: setup.entry && setup.stopLoss && setup.targets.length > 0 ? (impreciseEntry ? 5 : 7) : 3,
           notes: "Execution clarity depends on entry, stop, and target completeness."
         }
       },
       executionPlan: "Only consider execution if price retests the zone, rejection holds, tape is not against the trade, and risk/reward remains acceptable.",
       invalidation: "Invalidate if price accepts beyond the zone or the stop is reached before clean rejection.",
-      summary: "Local strict review completed from structured fields only."
+      summary: `${verdict.toUpperCase()} ${boundedScore}/100 - ${reasonsAgainst[0]}`
     });
   }
 }

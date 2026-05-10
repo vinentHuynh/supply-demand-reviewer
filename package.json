@@ -2,9 +2,11 @@
   "name": "supply-demand-reviewer",
   "version": "0.1.0",
   "private": true,
+  "packageManager": "pnpm@10.18.0",
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/server.ts",
+    "tunnel": "ngrok http 8787",
     "start": "node dist/server.js",
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc --noEmit"
