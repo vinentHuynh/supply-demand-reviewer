@@ -1,0 +1,1128 @@
+﻿//@version=6
+indicator("s/d zones analyzer ai ", overlay = true, max_boxes_count = 501, max_lines_count = 500, max_labels_count = 200)
+
+
+// ==========================================================================
+// inputs
+// ==========================================================================
+g1 = "zones"
+maxzonesperside   = input.int(10,   "max zones per side",              minval = 3,   maxval = 25,  group = g1)
+minbodymult       = input.float(2.5, "imbalance body â‰¥ n Ã— base body", minval = 1.0, maxval = 5.0, step = 0.25, group = g1)
+minimpulseatrmult = input.float(0.60, "min impulse body (x atr)",       minval = 0.0, maxval = 3.0, step = 0.05, group = g1, tooltip = "imbalance candle body must also be at least this multiple of ATR. filters tiny-base chop that passes only because the base candle was small.")
+maxzoneatrmult    = input.float(3.0, "max zone height (Ã— atr)",        minval = 0.5, maxval = 10.0, step = 0.5, group = g1, tooltip = "reject zones wider than this Ã— atr. filters wide, low-r:r zones at creation.")
+minltfzonetf      = input.timeframe("5", "min chart tf for local zones", group = g1, tooltip = "local chart-timeframe zones are created on this timeframe or higher. set to 5 for 5m refinement zones inside htf clusters.")
+invalcloses       = input.int(1,    "wicks to invalidate",             minval = 1,   maxval = 5,   group = g1, tooltip = "wick breaks through far side of zone this many times before zone is removed.")
+invalatrmult      = input.float(0.15, "min wick-beyond (Ã— atr)",       minval = 0.0, maxval = 2.0, step = 0.05, group = g1, tooltip = "wick must exceed far side by this Ã— atr(14) to count as a break. filters single-spike fakeouts.")
+usehtf1           = input.bool(true, "htf 1",                          group = g1, inline = "h1")
+htftf1            = input.timeframe("15",  "",                         group = g1, inline = "h1")
+usehtf2           = input.bool(true, "htf 2",                          group = g1, inline = "h2")
+htftf2            = input.timeframe("30",  "",                         group = g1, inline = "h2")
+usehtf3           = input.bool(true, "htf 3",                          group = g1, inline = "h3")
+htftf3            = input.timeframe("60", "",                          group = g1, inline = "h3")
+usehtf4           = input.bool(true, "htf 4",                          group = g1, inline = "h4")
+htftf4            = input.timeframe("120", "",                         group = g1, inline = "h4")
+usehtf5           = input.bool(true, "htf 5",                          group = g1, inline = "h5")
+htftf5            = input.timeframe("240", "4 hours",                  group = g1, inline = "h5")
+usehtf6           = input.bool(true, "htf 6",                          group = g1, inline = "h6")
+htftf6            = input.timeframe("D",   "Daily",                    group = g1, inline = "h6")
+usetrendfilter    = input.bool(false, "require 200 ema trend alignment", group = g1, tooltip = "optional zone filter. off maps both supply and demand regardless of trend; use the tape for trade-direction context.")
+usehtftrendfilter = input.bool(false, "apply trend filter to htf zones",  group = g1, tooltip = "optional htf zone filter. off maps countertrend htf zones too, which keeps supply visible in strong uptrends and demand visible in strong downtrends.")
+
+g2 = "s/r lines"
+showsnr           = input.bool(false, "s/r line on zone break",        group = g2)
+showsnrlabels     = input.bool(false, "s/r labels",                    group = g2)
+snrrequiretouched = input.bool(true,  "only if zone was touched first", group = g2)
+snrmaxlines       = input.int(40,    "max s/r lines kept",             minval = 5, maxval = 100, group = g2)
+col_support       = input.color(#87ceeb, "support (s) color",           group = g2)
+col_resistance    = input.color(#ff8fab, "resistance (r) color",        group = g2)
+
+g2b = "cluster s/r break"
+showclustersnr       = input.bool(true,  "cluster s/r break line",        group = g2b)
+showclustersnrlabels = input.bool(true,  "cluster s/r break labels",      group = g2b)
+clustersnrmaxlines   = input.int(30,     "max cluster s/r break lines",   minval = 5, maxval = 100, group = g2b)
+col_clustersupport   = input.color(#33d6a6, "cluster support color",      group = g2b)
+col_clusterresist    = input.color(#ff5c7c, "cluster resistance color",   group = g2b)
+
+g3 = "visuals"
+col_supply        = input.color(color.orange, "supply color", group = g3)
+col_demand        = input.color(#009fd4,      "demand color", group = g3)
+showcharttfzones  = input.bool(true, "show chart-tf standalone zones", group = g3, tooltip = "off keeps 5m/chart-timeframe zones hidden as standalone boxes while still using them for cluster/refinement logic.")
+showzonetflabels  = input.bool(true, "show zone timeframe labels", group = g3)
+
+g3b = "clusters"
+showclusters      = input.bool(true,  "highlight multi-tf zone clusters", group = g3b)
+clusterminkids    = input.int(2,      "min nested lower tfs inside parent", minval = 1, maxval = 5, group = g3b)
+clusteralpha      = input.int(70,     "cluster fill transparency",      minval = 0, maxval = 95, group = g3b)
+clusteroverlappct = input.float(70.0, "hide weaker cluster overlap %",   minval = 10, maxval = 100, step = 5, group = g3b) / 100
+clusteroverlapmin = input.float(60.0, "min zone overlap % for cluster",  minval = 30, maxval = 100, step = 5, group = g3b, tooltip = "two zones from different tfs cluster if they overlap by at least this % of the smaller zone. 60% catches practical 5m/15m/30m confluence without requiring perfect nesting. lower = more clusters / more noise, higher = stricter confluence.") / 100
+markexhaustedat   = input.int(3,      "mark cluster exhausted after n taps", minval = 2, maxval = 6, group = g3b, tooltip = "once a cluster's tap count reaches this, fill it with diagonal hatching as a 'low-confidence' warning.")
+clusterhatchn     = input.int(6,      "hatch line count",                   minval = 2, maxval = 15, group = g3b, tooltip = "number of diagonal lines drawn across an exhausted cluster.")
+
+g6 = "rejection arrows"
+showrej      = input.bool(true,  "show rejection arrows",       group = g6, tooltip = "plots â–² below bar in demand on bullish-rejection candles, â–¼ above bar in supply on bearish-rejection candles.")
+rejwickpct   = input.float(0.55, "min wick / range ratio",      minval = 0.30, maxval = 0.90, step = 0.05, group = g6, tooltip = "wick on the rejection side must be at least this fraction of the candle's full range.")
+rejbodypct   = input.float(0.40, "max body / range ratio",      minval = 0.10, maxval = 0.70, step = 0.05, group = g6, tooltip = "body must be no more than this fraction of range â€” small body = indecision/rejection.")
+rejclosepct  = input.float(0.60, "min close location",          minval = 0.50, maxval = 0.90, step = 0.05, group = g6, tooltip = "bullish rejection must close in the upper part of the candle; bearish rejection must close in the lower part.")
+rejincluster = input.bool(true,  "only inside cluster zones",   group = g6, tooltip = "if on, arrows only print when the rejection candle overlaps a cluster zone (htf confluence).")
+
+g7 = "trade signals"
+showsignals          = input.bool(true, "show LONG/SHORT signals", group = g7)
+signalrequirecluster = input.bool(true, "require valid cluster",    group = g7, tooltip = "signals only arm from fresh, non-broken cluster zones. rejection arrows can still be shown separately.")
+signalrequirebias    = input.bool(true, "require tape direction",   group = g7)
+signalmintaperows    = input.int(4,     "min htf tape rows aligned", minval = 1, maxval = 6, group = g7)
+signalmaxclustertaps = input.int(2,     "max cluster taps",          minval = 0, maxval = 6, group = g7)
+signalexpirybars     = input.int(3,     "trigger expires after bars", minval = 1, maxval = 20, group = g7, tooltip = "after a rejection arms a setup, price must close through the rejection candle high/low within this many bars.")
+
+g8 = "webhook alerts"
+sendclusterwebhooks   = input.bool(true,  "send structured cluster webhooks", group = g8)
+alertclustercreated   = input.bool(true,  "alert when cluster forms",         group = g8)
+alertclustertaps      = input.bool(true,  "alert every cluster tap",          group = g8)
+alertclusterrejections = input.bool(true, "alert every cluster rejection",    group = g8)
+alertclusterbreaks    = input.bool(true,  "alert every cluster break",        group = g8)
+alertclustersignals   = input.bool(true,  "alert confirmed LONG/SHORT signal", group = g8)
+alerttargetrr         = input.float(2.0,  "alert target R multiple",          minval = 0.5, maxval = 10.0, step = 0.25, group = g8)
+
+// ==========================================================================
+// helpers
+// ==========================================================================
+atr14  = ta.atr(14)
+ema200 = ta.ema(close, 200)
+
+// ==========================================================================
+// zone type
+// ==========================================================================
+type sdzone
+    box    bx
+    label  zonelabel
+    bool   tested
+    int    beyondcount
+    bool   ishtf
+    float  toppx
+    float  botpx
+    int    createdbar
+    int    createdtime
+    string origintf
+    float  originatr
+    int    touchcount
+    bool   inzonelast
+    bool   incluster
+    box    clusterbox
+    label  clusterlabel
+    string clusterkids
+    string clusterkey
+    bool   hascluster
+    float  clustertop
+    float  clusterbot
+    int    clusterlefttime
+    int    clustertouchcount
+    bool   clusterinlast
+    int    clusterlastcreatedbar
+    int    clusterlasttapbar
+    int    clusterlastbreakbar
+    bool   isexhausted
+    int    clusterbeyondcount
+    bool   clusterbroken
+
+// ==========================================================================
+// zone detection (ltf) â€” bearish base + bullish imbalance (demand)
+//                        bullish base + bearish imbalance (supply)
+//                        imbalance body â‰¥ minbodymult Ã— base body
+// ==========================================================================
+var array<sdzone> demandzones = array.new<sdzone>()
+var array<sdzone> supplyzones = array.new<sdzone>()
+
+prevdemandsz = demandzones.size()
+prevsupplysz = supplyzones.size()
+
+curbull           = close > open
+curbear           = close < open
+basebody          = math.abs(close[1] - open[1])
+curbody           = math.abs(close - open)
+bodyratiook       = basebody > 0 and curbody >= minbodymult * basebody
+impulseatrok      = curbody >= minimpulseatrmult * atr14
+trendfilterdemand = not usetrendfilter or close > ema200
+trendfiltersupply = not usetrendfilter or close < ema200
+allowltfzones     = timeframe.in_seconds(timeframe.period) >= timeframe.in_seconds(minltfzonetf)
+
+// demand: bearish base [1] + bullish imbalance [0]
+if allowltfzones and barstate.isconfirmed and curbull and (close[1] < open[1]) and bodyratiook and impulseatrok and trendfilterdemand
+    ztop = open[1]
+    zbot = math.min(low[1], low)
+    zht  = ztop - zbot
+    if ztop > zbot and zht <= maxzoneatrmult * atr14
+        ltfalpha = showcharttfzones ? 90 : 100
+        ltfborder = showcharttfzones ? col_demand : color.new(col_demand, 100)
+        box bx = box.new(bar_index - 1, ztop, bar_index, zbot,
+             bgcolor = color.new(col_demand, ltfalpha), border_color = ltfborder, border_width = 2, extend = extend.right)
+        demandzones.push(sdzone.new(bx, na, false, 0, false, ztop, zbot, bar_index - 1, time[1], timeframe.period, atr14, 0, true, false, na, na, "", "", false, na, na, na, 0, false, na, na, na, false, 0, false))
+
+// supply: bullish base [1] + bearish imbalance [0]
+if allowltfzones and barstate.isconfirmed and curbear and (close[1] > open[1]) and bodyratiook and impulseatrok and trendfiltersupply
+    ztop = math.max(high[1], high)
+    zbot = open[1]
+    zht  = ztop - zbot
+    if ztop > zbot and zht <= maxzoneatrmult * atr14
+        ltfalpha = showcharttfzones ? 90 : 100
+        ltfborder = showcharttfzones ? col_supply : color.new(col_supply, 100)
+        box bx = box.new(bar_index - 1, ztop, bar_index, zbot,
+             bgcolor = color.new(col_supply, ltfalpha), border_color = ltfborder, border_width = 2, extend = extend.right)
+        supplyzones.push(sdzone.new(bx, na, false, 0, false, ztop, zbot, bar_index - 1, time[1], timeframe.period, atr14, 0, true, false, na, na, "", "", false, na, na, na, 0, false, na, na, na, false, 0, false))
+
+// ==========================================================================
+// htf zone pull â€” same 2-bar rule on each enabled higher timeframe
+// fix vs v1: imb is taken at [1] (just-closed htf bar) and base at [2]
+// (the bar before that). v1 used [0] for imb, which is the still-developing
+// htf bar at the moment newbar fires â€” its ohlc was effectively a single
+// ltf bar's data, so the imbalance check almost never produced valid zones.
+// also returns htf ema200 and htf atr14 (both at [1]) for trend/width gates.
+// ==========================================================================
+fetchhtf(simple string tf) =>
+    request.security(syminfo.tickerid, tf,
+         [close[1], open[1], high[1], low[1],          // imbalance bar (just closed)
+          close[2], open[2], high[2], low[2],          // base bar (one before)
+          ta.ema(close, 200)[1],                       // htf ema200 at imbalance close
+          ta.atr(14)[1]],                              // htf atr14 at imbalance close
+         barmerge.gaps_off, barmerge.lookahead_off)
+
+[h1imbc, h1imbo, h1imbh, h1imbl, h1basec, h1baseo, h1baseh, h1basel, h1ema, h1atr] = fetchhtf(htftf1)
+[h2imbc, h2imbo, h2imbh, h2imbl, h2basec, h2baseo, h2baseh, h2basel, h2ema, h2atr] = fetchhtf(htftf2)
+[h3imbc, h3imbo, h3imbh, h3imbl, h3basec, h3baseo, h3baseh, h3basel, h3ema, h3atr] = fetchhtf(htftf3)
+[h4imbc, h4imbo, h4imbh, h4imbl, h4basec, h4baseo, h4baseh, h4basel, h4ema, h4atr] = fetchhtf(htftf4)
+[h5imbc, h5imbo, h5imbh, h5imbl, h5basec, h5baseo, h5baseh, h5basel, h5ema, h5atr] = fetchhtf(htftf5)
+[h6imbc, h6imbo, h6imbh, h6imbl, h6basec, h6baseo, h6baseh, h6basel, h6ema, h6atr] = fetchhtf(htftf6)
+
+ltfsecs = math.max(1, timeframe.in_seconds(timeframe.period))
+
+processhtf(bool enabled, string tf, bool isnewbar,
+           float imbc, float imbo, float imbh, float imbl,
+           float basec, float baseo, float baseh, float basel,
+           float htfema, float htfatr) =>
+    htfsecs = timeframe.in_seconds(tf)
+    if enabled and htfsecs > ltfsecs and isnewbar and not na(imbh) and not na(baseh) and not na(htfatr) and htfatr > 0
+        basebd = math.abs(basec - baseo)
+        imbbd  = math.abs(imbc  - imbo)
+        ok     = basebd > 0 and imbbd >= minbodymult * basebd and imbbd >= minimpulseatrmult * htfatr
+        ratio  = math.max(1, math.round(htfsecs / ltfsecs))
+        left   = math.max(0, bar_index - 2 * ratio)
+        right  = math.max(left + 1, bar_index - 1)
+
+        // per-htf trend filter â€” uses the htf's own ema200 at imbalance close
+        trenddemandok = not usehtftrendfilter or na(htfema) or imbc > htfema
+        trendsupplyok = not usehtftrendfilter or na(htfema) or imbc < htfema
+
+        if (basec < baseo) and (imbc > imbo) and ok and trenddemandok
+            ztop = baseo
+            zbot = math.min(basel, imbl)
+            zht  = ztop - zbot
+            if ztop > zbot and zht <= maxzoneatrmult * htfatr
+                box bx = box.new(left, ztop, right, zbot,
+                     bgcolor = color.new(col_demand, 96),
+                     border_color = color.new(col_demand, 40),
+                     border_width = 1, border_style = line.style_dotted, extend = extend.right)
+                demandzones.push(sdzone.new(bx, na, false, 0, true, ztop, zbot, bar_index, time[math.max(0, bar_index - left)], tf, htfatr, 0, true, false, na, na, "", "", false, na, na, na, 0, false, na, na, na, false, 0, false))
+
+        if (basec > baseo) and (imbc < imbo) and ok and trendsupplyok
+            ztop = math.max(baseh, imbh)
+            zbot = baseo
+            zht  = ztop - zbot
+            if ztop > zbot and zht <= maxzoneatrmult * htfatr
+                box bx = box.new(left, ztop, right, zbot,
+                     bgcolor = color.new(col_supply, 96),
+                     border_color = color.new(col_supply, 40),
+                     border_width = 1, border_style = line.style_dotted, extend = extend.right)
+                supplyzones.push(sdzone.new(bx, na, false, 0, true, ztop, zbot, bar_index, time[math.max(0, bar_index - left)], tf, htfatr, 0, true, false, na, na, "", "", false, na, na, na, 0, false, na, na, na, false, 0, false))
+    0
+
+newbar1 = ta.change(time(htftf1)) != 0
+newbar2 = ta.change(time(htftf2)) != 0
+newbar3 = ta.change(time(htftf3)) != 0
+newbar4 = ta.change(time(htftf4)) != 0
+newbar5 = ta.change(time(htftf5)) != 0
+newbar6 = ta.change(time(htftf6)) != 0
+
+processhtf(usehtf1, htftf1, newbar1, h1imbc, h1imbo, h1imbh, h1imbl, h1basec, h1baseo, h1baseh, h1basel, h1ema, h1atr)
+processhtf(usehtf2, htftf2, newbar2, h2imbc, h2imbo, h2imbh, h2imbl, h2basec, h2baseo, h2baseh, h2basel, h2ema, h2atr)
+processhtf(usehtf3, htftf3, newbar3, h3imbc, h3imbo, h3imbh, h3imbl, h3basec, h3baseo, h3baseh, h3basel, h3ema, h3atr)
+processhtf(usehtf4, htftf4, newbar4, h4imbc, h4imbo, h4imbh, h4imbl, h4basec, h4baseo, h4baseh, h4basel, h4ema, h4atr)
+processhtf(usehtf5, htftf5, newbar5, h5imbc, h5imbo, h5imbh, h5imbl, h5basec, h5baseo, h5baseh, h5basel, h5ema, h5atr)
+processhtf(usehtf6, htftf6, newbar6, h6imbc, h6imbo, h6imbh, h6imbl, h6basec, h6baseo, h6baseh, h6basel, h6ema, h6atr)
+
+newdemandzone = demandzones.size() > prevdemandsz
+newsupplyzone = supplyzones.size() > prevsupplysz
+
+// ==========================================================================
+// cluster membership tagging â€” runs every tagging pass; flag is reset
+// at the start so it reflects current nesting (v1 latched true forever,
+// keeping stale flags after children were invalidated).
+// ==========================================================================
+tfrank(string tf) => timeframe.in_seconds(tf)
+
+// overlap as fraction of the smaller zone â€” two zones cluster if of â‰¥ clusteroverlapmin
+overlapfrac(float at, float ab, float bt, float bb) =>
+    ov = math.max(0.0, math.min(at, bt) - math.max(ab, bb))
+    sm = math.max(math.min(at - ab, bt - bb), syminfo.mintick)
+    ov / sm
+
+haskey(string keys, string key) =>
+    str.contains("|" + keys + "|", "|" + key + "|")
+
+addkey(string keys, string key) =>
+    keys == "" ? key : keys + "|" + key
+
+tagclusteredzones(array<sdzone> zones) =>
+    sz = zones.size()
+    if sz > 0
+        // reset flag â€” recompute fresh each pass
+        for i = 0 to sz - 1
+            z = zones.get(i)
+            z.incluster := false
+
+        // cache udt fields into plain arrays for inner-loop comparisons
+        tops  = array.new<float>(sz)
+        bots  = array.new<float>(sz)
+        ranks = array.new<int>(sz)
+        for i = 0 to sz - 1
+            z = zones.get(i)
+            tops.set(i,  z.toppx)
+            bots.set(i,  z.botpx)
+            ranks.set(i, tfrank(z.origintf))
+
+        if sz > 1
+            for i = 0 to sz - 1
+                prank = ranks.get(i)
+                ptop  = tops.get(i)
+                pbot  = bots.get(i)
+                int kids = 0
+                string kidkeys = ""
+                bool hasbiggerparent = false
+                for j = 0 to sz - 1
+                    if hasbiggerparent
+                        break
+                    if j != i
+                        orank = ranks.get(j)
+                        of    = overlapfrac(ptop, pbot, tops.get(j), bots.get(j))
+                        if orank > prank and of >= clusteroverlapmin
+                            hasbiggerparent := true
+                        else if orank < prank and of >= clusteroverlapmin
+                            key = str.tostring(orank)
+                            if not haskey(kidkeys, key)
+                                kidkeys := addkey(kidkeys, key)
+                                kids += 1
+                if kids >= clusterminkids and not hasbiggerparent
+                    p = zones.get(i)
+                    p.incluster := true
+                    for j = 0 to sz - 1
+                        if j != i
+                            if ranks.get(j) < prank and overlapfrac(ptop, pbot, tops.get(j), bots.get(j)) >= clusteroverlapmin
+                                c = zones.get(j)
+                                c.incluster := true
+    0
+
+var int lastdemandsz = -1
+var int lastsupplysz = -1
+
+// ==========================================================================
+// zone maintenance + s/r lines
+// ==========================================================================
+var array<line>  snrlines  = array.new<line>()
+var array<label> snrlabels = array.new<label>()
+var array<line>  clustersnrlines  = array.new<line>()
+var array<label> clustersnrlabels = array.new<label>()
+
+fmttf(string tf) =>
+    secs = timeframe.in_seconds(tf)
+    out = str.tostring(secs / 60) + "m"
+    if secs >= 86400
+        out := str.tostring(secs / 86400) + "d"
+    else if secs >= 3600
+        out := str.tostring(secs / 3600) + "h"
+    out
+
+addsnr(float px, bool wasdemand, string origintf) =>
+    if showsnr
+        basecol = wasdemand ? col_resistance : col_support
+        col = color.new(basecol, 65)
+        snrlines.push(line.new(bar_index, px, bar_index + 50, px,
+             color = col, width = 1, style = line.style_solid, extend = extend.right))
+        label lb = na
+        if showsnrlabels
+            lb := label.new(chart.right_visible_bar_time, px,
+                 (wasdemand ? "r " : "s ") + fmttf(origintf),
+                 xloc = xloc.bar_time,
+                 color = color.new(color.black, 100),
+                 textcolor = basecol,
+                 style = label.style_label_left, size = size.small)
+        snrlabels.push(lb)
+        while snrlines.size() > snrmaxlines
+            snrlines.shift().delete()
+            oldlb = snrlabels.shift()
+            if not na(oldlb)
+                oldlb.delete()
+    0
+
+addclustersnr(float px, bool wasdemand, string origintf) =>
+    if showclustersnr
+        basecol = wasdemand ? col_clusterresist : col_clustersupport
+        col = color.new(basecol, 35)
+        clustersnrlines.push(line.new(bar_index, px, bar_index + 50, px,
+             color = col, width = 2, style = line.style_dashed, extend = extend.right))
+        label lb = na
+        if showclustersnrlabels
+            lb := label.new(chart.right_visible_bar_time, px,
+                 "cluster s/r break " + (wasdemand ? "r " : "s ") + fmttf(origintf),
+                 xloc = xloc.bar_time,
+                 color = color.new(color.black, 100),
+                 textcolor = basecol,
+                 style = label.style_label_left, size = size.small)
+        clustersnrlabels.push(lb)
+        while clustersnrlines.size() > clustersnrmaxlines
+            clustersnrlines.shift().delete()
+            oldlb = clustersnrlabels.shift()
+            if not na(oldlb)
+                oldlb.delete()
+    0
+
+zoneisvisible(sdzone z) =>
+    z.ishtf or showcharttfzones
+
+markclusterexhausted(sdzone z) =>
+    if z.hascluster
+        z.isexhausted := true
+
+hasclusterdata(sdzone z) =>
+    z.hascluster and not na(z.clustertop) and not na(z.clusterbot)
+
+maintainzones(array<sdzone> zones, bool isdemand) =>
+    bool anytap          = false
+    bool anybreak        = false
+    bool anyclusterbreak = false
+
+    // gate all state mutations + invalidation on confirmed bars only â€”
+    // prevents mid-bar tap counts, flickering inzonelast, and zone deletes
+    // that would reverse if the live candle later closes back inside.
+    if barstate.isconfirmed and zones.size() > 0
+        for i = zones.size() - 1 to 0
+            z = zones.get(i)
+            b = z.bx
+            top = z.toppx
+            bot = z.botpx
+            zoneatr = na(z.originatr) or z.originatr <= 0 ? atr14 : z.originatr
+            zonebuf = invalatrmult * zoneatr
+
+            overlaps    = high >= bot and low <= top
+            farsideheld = isdemand ? low >= bot : high <= top
+            freshentry  = overlaps and farsideheld and not z.inzonelast
+
+            if freshentry
+                anytap := true
+                if not z.tested
+                    b.set_border_style(line.style_dashed)
+                    b.set_border_width(1)
+                    z.tested := true
+                z.touchcount := z.touchcount + 1
+
+            z.inzonelast := overlaps
+
+            clusteractive = hasclusterdata(z)
+            bool clusterbrokethrough = false
+            if not z.clusterbroken and clusteractive
+                ctop = z.clustertop
+                cbot = z.clusterbot
+                clusterbrokethrough := isdemand ? low < (cbot - zonebuf) : high > (ctop + zonebuf)
+                z.clusterbeyondcount := clusterbrokethrough ? z.clusterbeyondcount + 1 : 0
+                if z.clusterbeyondcount >= invalcloses
+                    anyclusterbreak := true
+                    z.clusterbroken := true
+                    z.clusterlastbreakbar := bar_index
+                    z.clusterbeyondcount := 0
+                    addclustersnr(isdemand ? cbot : ctop, isdemand, z.origintf)
+            else if not clusteractive
+                z.clusterbeyondcount := 0
+                z.clusterinlast := false
+
+            if clusteractive and not z.clusterbroken
+                clusteroverlaps = high >= z.clusterbot and low <= z.clustertop
+                clusterfreshentry = clusteroverlaps and not clusterbrokethrough and not z.clusterinlast
+                if clusterfreshentry
+                    z.clustertouchcount := z.clustertouchcount + 1
+                    z.clusterlasttapbar := bar_index
+                    if z.clustertouchcount >= markexhaustedat
+                        markclusterexhausted(z)
+                z.clusterinlast := clusteroverlaps
+            else
+                z.clusterinlast := false
+
+            invallevel   = isdemand ? bot : top
+            brokethrough = isdemand ? low < (invallevel - zonebuf) : high > (invallevel + zonebuf)
+            z.beyondcount := brokethrough ? z.beyondcount + 1 : 0
+
+            if z.beyondcount >= invalcloses
+                anybreak := true
+                if zoneisvisible(z) and (not snrrequiretouched or z.tested)
+                    addsnr(isdemand ? bot : top, isdemand, z.origintf)
+                if not na(z.clusterbox)
+                    z.clusterbox.delete()
+                if not na(z.clusterlabel)
+                    z.clusterlabel.delete()
+                if not na(z.zonelabel)
+                    z.zonelabel.delete()
+                b.delete()
+                zones.remove(i)
+    [anytap, anybreak, anyclusterbreak]
+
+[demandtap, demandbreak, demandclusterbreak] = maintainzones(demandzones, true)
+[supplytap, supplybreak, supplyclusterbreak] = maintainzones(supplyzones, false)
+
+// ==========================================================================
+// exhausted cluster hatching
+// ==========================================================================
+var array<line> hatchlines = array.new<line>()
+
+clearhatch() =>
+    if hatchlines.size() > 0
+        for i = 0 to hatchlines.size() - 1
+            hatchlines.get(i).delete()
+        hatchlines.clear()
+    0
+
+drawhatchforzone(sdzone z, color col) =>
+    if z.isexhausted and not na(z.clusterbox)
+        leftt  = box.get_left(z.clusterbox)
+        rightt = time
+        widtht = rightt - leftt
+        ctop   = box.get_top(z.clusterbox)
+        cbot   = box.get_bottom(z.clusterbox)
+        if widtht > 0
+            diagcol = color.new(col, 30)
+            slicew  = widtht / clusterhatchn
+            for k = 0 to clusterhatchn - 1
+                x1 = leftt + int(k * slicew)
+                x2 = leftt + int((k + 1) * slicew)
+                ln = line.new(x1, ctop, x2, cbot,
+                     xloc = xloc.bar_time, color = diagcol, width = 1, style = line.style_dashed)
+                hatchlines.push(ln)
+    0
+
+// cap to max zones per side â€” oldest ltf zones pruned first, htf zones protected
+prunezones(array<sdzone> zones, int cap) =>
+    bool anypruned = false
+    while zones.size() > cap
+        oldestidx    = -1
+        oldestbar    = bar_index + 1
+        oldesthtfidx = -1
+        oldesthtfbar = bar_index + 1
+        for i = 0 to zones.size() - 1
+            z = zones.get(i)
+            if not z.ishtf and z.createdbar < oldestbar
+                oldestbar := z.createdbar
+                oldestidx := i
+            if z.ishtf and z.createdbar < oldesthtfbar
+                oldesthtfbar := z.createdbar
+                oldesthtfidx := i
+        targetidx = oldestidx >= 0 ? oldestidx : oldesthtfidx
+        if targetidx >= 0
+            pz = zones.get(targetidx)
+            if not na(pz.clusterbox)
+                pz.clusterbox.delete()
+            if not na(pz.clusterlabel)
+                pz.clusterlabel.delete()
+            if not na(pz.zonelabel)
+                pz.zonelabel.delete()
+            pz.bx.delete()
+            zones.remove(targetidx)
+            anypruned := true
+        else
+            break
+    anypruned
+
+demandpruned = prunezones(demandzones, maxzonesperside)
+supplypruned = prunezones(supplyzones, maxzonesperside)
+
+updatezonetflabels(array<sdzone> zones, bool isdemand, int rightt) =>
+    if zones.size() > 0
+        for i = 0 to zones.size() - 1
+            z = zones.get(i)
+            if showzonetflabels and zoneisvisible(z) and not na(rightt)
+                col = isdemand ? col_demand : col_supply
+                txt = (isdemand ? "demand " : "supply ") + fmttf(z.origintf)
+                y = (z.toppx + z.botpx) / 2
+                if na(z.zonelabel)
+                    z.zonelabel := label.new(rightt, y, txt,
+                         xloc = xloc.bar_time,
+                         color = color.new(color.black, 100),
+                         textcolor = col,
+                         style = label.style_label_left, size = size.small)
+                else
+                    z.zonelabel.set_x(rightt)
+                    z.zonelabel.set_y(y)
+                    z.zonelabel.set_text(txt)
+                    z.zonelabel.set_textcolor(col)
+            else if not na(z.zonelabel)
+                z.zonelabel.delete()
+                z.zonelabel := na
+    0
+
+if barstate.islast
+    rightt = chart.right_visible_bar_time
+    updatezonetflabels(demandzones, true, rightt)
+    updatezonetflabels(supplyzones, false, rightt)
+
+    if not na(rightt) and snrlabels.size() > 0
+        for i = 0 to snrlabels.size() - 1
+            lb = snrlabels.get(i)
+            if not na(lb)
+                lb.set_x(rightt)
+
+    if not na(rightt) and clustersnrlabels.size() > 0
+        for i = 0 to clustersnrlabels.size() - 1
+            lb = clustersnrlabels.get(i)
+            if not na(lb)
+                lb.set_x(rightt)
+
+    if demandzones.size() > 0
+        for i = 0 to demandzones.size() - 1
+            z = demandzones.get(i)
+            if not na(z.clusterlabel)
+                z.clusterlabel.set_text("demand " + fmttf(z.origintf) + " âŠƒ " + z.clusterkids + " | taps: " + str.tostring(z.clustertouchcount))
+                if not na(rightt)
+                    z.clusterlabel.set_x(rightt)
+
+    if supplyzones.size() > 0
+        for i = 0 to supplyzones.size() - 1
+            z = supplyzones.get(i)
+            if not na(z.clusterlabel)
+                z.clusterlabel.set_text("supply " + fmttf(z.origintf) + " âŠƒ " + z.clusterkids + " | taps: " + str.tostring(z.clustertouchcount))
+                if not na(rightt)
+                    z.clusterlabel.set_x(rightt)
+
+// ==========================================================================
+// multi-tf cluster drawing
+// ==========================================================================
+clearclusterobjects(array<sdzone> zones) =>
+    if zones.size() > 0
+        for i = 0 to zones.size() - 1
+            z = zones.get(i)
+            if not na(z.clusterbox)
+                z.clusterbox.delete()
+            if not na(z.clusterlabel)
+                z.clusterlabel.delete()
+            z.clusterbox := na
+            z.clusterlabel := na
+            z.clusterkids := ""
+            z.incluster := false
+            z.hascluster := false
+            z.clustertop := na
+            z.clusterbot := na
+            z.clusterlefttime := na
+    0
+
+finalizeclusterstate(array<sdzone> zones) =>
+    if zones.size() > 0
+        for i = 0 to zones.size() - 1
+            z = zones.get(i)
+            if not hasclusterdata(z)
+                z.clusterkey := ""
+                z.clusterkids := ""
+                z.clusterbroken := false
+                z.isexhausted := false
+                z.clustertouchcount := 0
+                z.clusterinlast := false
+                z.clusterbeyondcount := 0
+                z.clusterlastcreatedbar := na
+                z.clusterlasttapbar := na
+                z.clusterlastbreakbar := na
+    0
+
+drawclusters(array<sdzone> zones, bool isdemand) =>
+    sz = zones.size()
+    if sz > 1
+        for i = 0 to sz - 1
+            parent = zones.get(i)
+            if not parent.hascluster
+                prank  = tfrank(parent.origintf)
+                ptop   = parent.toppx
+                pbot   = parent.botpx
+                int kids = 0
+                string kidtfs = ""
+                string kidkeys = ""
+                int lefttime = parent.createdtime
+                bool hasbiggerparent = false
+                float coretop = na
+                float corebot = na
+                float besttop = na
+                float bestbot = na
+                float bestof = 0.0
+
+                for j = 0 to sz - 1
+                    if j != i
+                        other = zones.get(j)
+                        orank = tfrank(other.origintf)
+                        of    = overlapfrac(ptop, pbot, other.toppx, other.botpx)
+                        if orank < prank and of >= clusteroverlapmin
+                            key = str.tostring(orank)
+                            if not haskey(kidkeys, key)
+                                kidkeys := addkey(kidkeys, key)
+                                kids += 1
+                                kidtfs := kidtfs == "" ? fmttf(other.origintf) : kidtfs + "," + fmttf(other.origintf)
+                            lefttime := math.min(lefttime, other.createdtime)
+                            itop = math.min(ptop, other.toppx)
+                            ibot = math.max(pbot, other.botpx)
+                            if itop > ibot
+                                if na(coretop)
+                                    coretop := itop
+                                    corebot := ibot
+                                else
+                                    coretop := math.min(coretop, itop)
+                                    corebot := math.max(corebot, ibot)
+                                if of > bestof
+                                    bestof := of
+                                    besttop := itop
+                                    bestbot := ibot
+                        if orank > prank and of >= clusteroverlapmin
+                            hasbiggerparent := true
+
+                if kids >= clusterminkids and not hasbiggerparent
+                    bool isweaker = false
+                    for k = 0 to sz - 1
+                        if k != i
+                            o = zones.get(k)
+                            if hasclusterdata(o)
+                                orank2   = tfrank(o.origintf)
+                                overlap  = math.max(0.0, math.min(ptop, o.toppx) - math.max(pbot, o.botpx))
+                                zonesize = math.max(ptop - pbot, syminfo.mintick)
+                                if overlap / zonesize >= clusteroverlappct and orank2 > prank
+                                    isweaker := true
+
+                    if not isweaker
+                        col = isdemand ? col_demand : col_supply
+                        boxtop = ptop
+                        boxbot = pbot
+                        if not na(coretop) and coretop > corebot
+                            boxtop := coretop
+                            boxbot := corebot
+                        else if not na(besttop) and besttop > bestbot
+                            boxtop := besttop
+                            boxbot := bestbot
+
+                        topkey = str.tostring(math.round(boxtop / syminfo.mintick))
+                        botkey = str.tostring(math.round(boxbot / syminfo.mintick))
+                        newkey = parent.origintf + "|" + kidtfs + "|" + topkey + "|" + botkey
+                        if parent.clusterkey != newkey
+                            parent.clusterbroken := false
+                            parent.isexhausted := false
+                            parent.clustertouchcount := 0
+                            parent.clusterinlast := false
+                            parent.clusterbeyondcount := 0
+                            parent.clusterlastcreatedbar := bar_index
+                            parent.clusterlasttapbar := na
+                            parent.clusterlastbreakbar := na
+                        parent.clusterkey := newkey
+                        parent.clusterkids := kidtfs
+                        parent.hascluster := true
+                        parent.clustertop := boxtop
+                        parent.clusterbot := boxbot
+                        parent.clusterlefttime := lefttime
+
+                        if showclusters
+                            box bx = box.new(lefttime, boxtop, time, boxbot,
+                                 bgcolor = color.new(col, clusteralpha),
+                                 border_color = col, border_width = 2, extend=extend.right, xloc=xloc.bar_time)
+                            clustertxt = (isdemand ? "demand " : "supply ") + fmttf(parent.origintf) + " âŠƒ " + parent.clusterkids + " | taps: " + str.tostring(parent.clustertouchcount)
+                            lb = label.new(lefttime, (boxtop + boxbot) / 2,
+                                    clustertxt,
+                                 color = color.new(col, 30),
+                                 textcolor = color.white,
+                                 style = label.style_label_left, size = size.small, xloc=xloc.bar_time)
+                            parent.clusterbox   := bx
+                            parent.clusterlabel := lb
+    0
+
+rebuildclusters(array<sdzone> zones, bool isdemand) =>
+    clearclusterobjects(zones)
+    tagclusteredzones(zones)
+    drawclusters(zones, isdemand)
+    finalizeclusterstate(zones)
+    0
+
+demandstructchanged = barstate.isconfirmed and (newdemandzone or demandbreak or demandpruned or demandzones.size() != lastdemandsz)
+supplystructchanged = barstate.isconfirmed and (newsupplyzone or supplybreak or supplypruned or supplyzones.size() != lastsupplysz)
+
+if demandstructchanged
+    rebuildclusters(demandzones, true)
+    lastdemandsz := demandzones.size()
+
+if supplystructchanged
+    rebuildclusters(supplyzones, false)
+    lastsupplysz := supplyzones.size()
+
+if barstate.islast
+    clearhatch()
+    if demandzones.size() > 0
+        for i = 0 to demandzones.size() - 1
+            drawhatchforzone(demandzones.get(i), col_demand)
+    if supplyzones.size() > 0
+        for i = 0 to supplyzones.size() - 1
+            drawhatchforzone(supplyzones.get(i), col_supply)
+
+// ==========================================================================
+// rejection arrow detection
+// ==========================================================================
+overlapsanyzone(array<sdzone> zones) =>
+    bool hit = false
+    if zones.size() > 0
+        for i = 0 to zones.size() - 1
+            z = zones.get(i)
+            if high >= z.botpx and low <= z.toppx
+                hit := true
+                break
+    hit
+
+overlapsvalidcluster(array<sdzone> zones) =>
+    bool hit = false
+    if zones.size() > 0
+        for i = 0 to zones.size() - 1
+            z = zones.get(i)
+            if hasclusterdata(z) and not z.clusterbroken and not z.isexhausted and z.clustertouchcount <= signalmaxclustertaps
+                ctop = z.clustertop
+                cbot = z.clusterbot
+                if high >= cbot and low <= ctop
+                    hit := true
+                    break
+    hit
+
+activeclusterdetails(array<sdzone> zones) =>
+    bool found = false
+    float ctop = na
+    float cbot = na
+    int taps = na
+    string parenttf = ""
+    string kids = ""
+    bool exhausted = false
+    bool broken = false
+    if zones.size() > 0
+        for i = 0 to zones.size() - 1
+            z = zones.get(i)
+            if not found and hasclusterdata(z) and not z.clusterbroken and not z.isexhausted and z.clustertouchcount <= signalmaxclustertaps
+                if high >= z.clusterbot and low <= z.clustertop
+                    found := true
+                    ctop := z.clustertop
+                    cbot := z.clusterbot
+                    taps := z.clustertouchcount
+                    parenttf := z.origintf
+                    kids := z.clusterkids
+                    exhausted := z.isexhausted
+                    broken := z.clusterbroken
+    [found, ctop, cbot, taps, parenttf, kids, exhausted, broken]
+
+detectrejections() =>
+    bool bull = false
+    bool bear = false
+    if barstate.isconfirmed
+        rng = high - low
+        if rng > 0
+            body     = math.abs(close - open)
+            lowwick  = math.min(close, open) - low
+            upwick   = high - math.max(close, open)
+            closepos = (close - low) / rng
+            bullcandle = close > open and closepos >= rejclosepct and lowwick / rng >= rejwickpct and body / rng <= rejbodypct
+            bearcandle = close < open and closepos <= (1.0 - rejclosepct) and upwick / rng >= rejwickpct and body / rng <= rejbodypct
+            if bullcandle
+                bull := rejincluster ? overlapsvalidcluster(demandzones) : overlapsanyzone(demandzones)
+            if bearcandle
+                bear := rejincluster ? overlapsvalidcluster(supplyzones) : overlapsanyzone(supplyzones)
+    [bull, bear]
+
+[bullrej, bearrej] = detectrejections()
+plotshape(showrej and bullrej, "bullish rejection", style = shape.triangleup,   location = location.belowbar, color = col_demand,  size = size.small)
+plotshape(showrej and bearrej, "bearish rejection", style = shape.triangledown, location = location.abovebar, color = col_supply,  size = size.small)
+
+// ==========================================================================
+// trend tape â€” multi-tf bias snapshot in top-right corner.
+// uses configurable EMA length (default 200), multi-bar slope, and optional
+// highest-TF agreement for composite bias.
+// ==========================================================================
+g5 = "trend tape"
+showtape       = input.bool(true,  "show trend tape", group = g5)
+tapeemalen     = input.int(200,    "trend ema length",        minval = 10, maxval = 400, group = g5)
+tapeslopebars  = input.int(5,      "ema slope lookback (bars)", minval = 1, maxval = 50, group = g5, tooltip = "ema must be rising/falling vs n bars ago, not just 1 bar â€” filters tiny tick-level slope noise.")
+taperequiretop = input.bool(true,  "require highest tf to align", group = g5, tooltip = "composite only fires if the highest configured htf agrees, even if 3 of 4 lower tfs agree.")
+tapeshowchart  = input.bool(true,  "include chart timeframe", group = g5, tooltip = "shows the current chart timeframe as the first tape row. useful on 5m/15m because htf ema200 rows can remain bullish during a local pullback.")
+tapeconfirmed  = input.bool(true,  "use confirmed htf bars", group = g5, tooltip = "if on, htf tape uses the last closed higher-timeframe candle. if off, htf rows update from the currently forming higher-timeframe candle.")
+
+fetchtrend(simple string tf, simple int len, simple int slopebars, simple bool confirmed) =>
+    request.security(syminfo.tickerid, tf,
+         [confirmed ? close[1] : close,
+          confirmed ? ta.ema(close, len)[1] : ta.ema(close, len),
+          confirmed ? ta.ema(close, len)[slopebars + 1] : ta.ema(close, len)[slopebars]],
+         barmerge.gaps_off, barmerge.lookahead_off)
+
+[t1c, t1e, t1ep] = fetchtrend(htftf1, tapeemalen, tapeslopebars, tapeconfirmed)
+[t2c, t2e, t2ep] = fetchtrend(htftf2, tapeemalen, tapeslopebars, tapeconfirmed)
+[t3c, t3e, t3ep] = fetchtrend(htftf3, tapeemalen, tapeslopebars, tapeconfirmed)
+[t4c, t4e, t4ep] = fetchtrend(htftf4, tapeemalen, tapeslopebars, tapeconfirmed)
+[t5c, t5e, t5ep] = fetchtrend(htftf5, tapeemalen, tapeslopebars, tapeconfirmed)
+[t6c, t6e, t6ep] = fetchtrend(htftf6, tapeemalen, tapeslopebars, tapeconfirmed)
+
+trendbias(float c, float e, float ep) =>
+    if na(c) or na(e) or na(ep)
+        0
+    else
+        aboveema = c > e
+        emaup    = e > ep
+        aboveema and emaup ? 1 : (not aboveema and not emaup) ? -1 : 0
+
+biassym(int b) => b > 0 ? "â–²" : b < 0 ? "â–¼" : "â€“"
+biascol(int b) => b > 0 ? color.new(#26a69a, 0) : b < 0 ? color.new(#ef5350, 0) : color.new(color.gray, 30)
+enabledbias(bool enabled, int b) => enabled ? b : 0
+
+chartema = ta.ema(close, tapeemalen)
+chartb = trendbias(close, chartema, chartema[tapeslopebars])
+
+b1 = enabledbias(usehtf1, trendbias(t1c, t1e, t1ep))
+b2 = enabledbias(usehtf2, trendbias(t2c, t2e, t2ep))
+b3 = enabledbias(usehtf3, trendbias(t3c, t3e, t3ep))
+b4 = enabledbias(usehtf4, trendbias(t4c, t4e, t4ep))
+b5 = enabledbias(usehtf5, trendbias(t5c, t5e, t5ep))
+b6 = enabledbias(usehtf6, trendbias(t6c, t6e, t6ep))
+bullcount = (b1 > 0 ? 1 : 0) + (b2 > 0 ? 1 : 0) + (b3 > 0 ? 1 : 0) + (b4 > 0 ? 1 : 0) + (b5 > 0 ? 1 : 0) + (b6 > 0 ? 1 : 0)
+bearcount = (b1 < 0 ? 1 : 0) + (b2 < 0 ? 1 : 0) + (b3 < 0 ? 1 : 0) + (b4 < 0 ? 1 : 0) + (b5 < 0 ? 1 : 0) + (b6 < 0 ? 1 : 0)
+enabledtaperows = (usehtf1 ? 1 : 0) + (usehtf2 ? 1 : 0) + (usehtf3 ? 1 : 0) + (usehtf4 ? 1 : 0) + (usehtf5 ? 1 : 0) + (usehtf6 ? 1 : 0)
+highestenabledbias = usehtf6 ? b6 : usehtf5 ? b5 : usehtf4 ? b4 : usehtf3 ? b3 : usehtf2 ? b2 : usehtf1 ? b1 : 0
+compositeminrows = math.min(4, enabledtaperows)
+composite = 0
+if enabledtaperows > 0
+    if (not taperequiretop or highestenabledbias > 0) and bullcount >= compositeminrows
+        composite := 1
+    else if (not taperequiretop or highestenabledbias < 0) and bearcount >= compositeminrows
+        composite := -1
+
+// ==========================================================================
+// simple LONG/SHORT signals
+// ==========================================================================
+longbiasok  = not signalrequirebias or (chartb > 0 and bullcount >= signalmintaperows)
+shortbiasok = not signalrequirebias or (chartb < 0 and bearcount >= signalmintaperows)
+longsetupok = bullrej and (not signalrequirecluster or overlapsvalidcluster(demandzones))
+shortsetupok = bearrej and (not signalrequirecluster or overlapsvalidcluster(supplyzones))
+
+var bool  pendinglong  = false
+var bool  pendingshort = false
+var float pendinglongtrigger = na
+var float pendingshorttrigger = na
+var float pendinglongstop = na
+var float pendingshortstop = na
+var int   pendinglongbar = na
+var int   pendingshortbar = na
+var float pendinglongzonetop = na
+var float pendinglongzonebot = na
+var int   pendinglongzonetaps = na
+var string pendinglongzonetf = ""
+var string pendinglongzonekids = ""
+var bool  pendinglongzoneexhausted = false
+var bool  pendinglongzonebroken = false
+var float pendingshortzonetop = na
+var float pendingshortzonebot = na
+var int   pendingshortzonetaps = na
+var string pendingshortzonetf = ""
+var string pendingshortzonekids = ""
+var bool  pendingshortzoneexhausted = false
+var bool  pendingshortzonebroken = false
+
+bool longsignal = false
+bool shortsignal = false
+
+if barstate.isconfirmed
+    if pendinglong
+        longexpired = bar_index - pendinglongbar > signalexpirybars
+        longfailed  = low < pendinglongstop
+        if longexpired or longfailed
+            pendinglong := false
+        else if bar_index > pendinglongbar and close > pendinglongtrigger and longbiasok
+            longsignal := true
+            pendinglong := false
+
+    if pendingshort
+        shortexpired = bar_index - pendingshortbar > signalexpirybars
+        shortfailed  = high > pendingshortstop
+        if shortexpired or shortfailed
+            pendingshort := false
+        else if bar_index > pendingshortbar and close < pendingshorttrigger and shortbiasok
+            shortsignal := true
+            pendingshort := false
+
+    if longsetupok
+        pendinglong := true
+        pendinglongtrigger := high
+        pendinglongstop := low
+        pendinglongbar := bar_index
+        [plfound, pltop, plbot, pltaps, pltf, plkids, plexhausted, plbroken] = activeclusterdetails(demandzones)
+        pendinglongzonetop := plfound ? pltop : na
+        pendinglongzonebot := plfound ? plbot : na
+        pendinglongzonetaps := plfound ? pltaps : na
+        pendinglongzonetf := plfound ? pltf : ""
+        pendinglongzonekids := plfound ? plkids : ""
+        pendinglongzoneexhausted := plfound ? plexhausted : false
+        pendinglongzonebroken := plfound ? plbroken : false
+
+    if shortsetupok
+        pendingshort := true
+        pendingshorttrigger := low
+        pendingshortstop := high
+        pendingshortbar := bar_index
+        [psfound, pstop, psbot, pstaps, pstf, pskids, psexhausted, psbroken] = activeclusterdetails(supplyzones)
+        pendingshortzonetop := psfound ? pstop : na
+        pendingshortzonebot := psfound ? psbot : na
+        pendingshortzonetaps := psfound ? pstaps : na
+        pendingshortzonetf := psfound ? pstf : ""
+        pendingshortzonekids := psfound ? pskids : ""
+        pendingshortzoneexhausted := psfound ? psexhausted : false
+        pendingshortzonebroken := psfound ? psbroken : false
+
+jsonstr(string value) =>
+    "\"" + value + "\""
+
+jsonbool(bool value) =>
+    value ? "true" : "false"
+
+jsonnum(float value) =>
+    str.tostring(value, format.mintick)
+
+alertsymbol() =>
+    syminfo.root == "" ? syminfo.ticker : syminfo.root
+
+tapealignment(bool isdemand) =>
+    aligned = isdemand ? longbiasok : shortbiasok
+    against = isdemand ? (chartb < 0 or composite < 0 or bearcount >= signalmintaperows) : (chartb > 0 or composite > 0 or bullcount >= signalmintaperows)
+    aligned ? "aligned" : against ? "against" : "neutral"
+
+markettrend() =>
+    composite > 0 ? "up" : composite < 0 ? "down" : "range"
+
+rejectionstrength(bool isdemand) =>
+    rng = high - low
+    if rng <= 0
+        "weak"
+    else
+        bodyratio = math.abs(close - open) / rng
+        wickratio = isdemand ? (math.min(close, open) - low) / rng : (high - math.max(close, open)) / rng
+        closepos = (close - low) / rng
+        closeok = isdemand ? closepos >= rejclosepct : closepos <= (1.0 - rejclosepct)
+        rejected = closeok and wickratio >= rejwickpct and bodyratio <= rejbodypct
+        strong = rejected and wickratio >= math.min(0.90, rejwickpct + 0.15) and bodyratio <= math.max(0.10, rejbodypct * 0.75)
+        strong ? "strong" : rejected ? "moderate" : "weak"
+
+clusterpayload(string eventtype, bool isdemand, float zonetop, float zonebot, int touchtotal, string parenttf, string kids, bool exhausted, bool broken, float entrypx, float stoppx, string rejstrength, string rejnotes) =>
+    side = isdemand ? "long" : "short"
+    zonetype = isdemand ? "demand" : "supply"
+    touch = na(touchtotal) ? 0 : touchtotal
+    freshness = touch <= 1 ? "fresh" : touch <= signalmaxclustertaps ? "tested" : "stale"
+    quality = broken ? 2 : exhausted ? 3 : touch <= signalmaxclustertaps ? 7 : 4
+    zoneheight = math.max(zonetop - zonebot, syminfo.mintick)
+    midpoint = (zonetop + zonebot) / 2.0
+    risk = isdemand ? entrypx - stoppx : stoppx - entrypx
+    targetpx = isdemand ? entrypx + risk * alerttargetrr : entrypx - risk * alerttargetrr
+    tradefields = risk > syminfo.mintick ? ",\"entry\":" + jsonnum(entrypx) + ",\"stopLoss\":" + jsonnum(stoppx) + ",\"targets\":[" + jsonnum(targetpx) + "],\"rr\":" + str.tostring(alerttargetrr) : ",\"targets\":[]"
+    parent = parenttf == "" ? timeframe.period : parenttf
+    childtfs = kids == "" ? "none" : kids
+    alertid = str.tostring(time) + "-" + eventtype + "-" + side + "-" + parent + "-" + str.tostring(math.round(zonetop / syminfo.mintick)) + "-" + str.tostring(math.round(zonebot / syminfo.mintick))
+    payload = "{"
+    payload := payload + "\"alertId\":" + jsonstr(alertid)
+    payload := payload + ",\"source\":\"tradingview\""
+    payload := payload + ",\"symbol\":" + jsonstr(alertsymbol())
+    payload := payload + ",\"timeframe\":" + jsonstr(timeframe.period)
+    payload := payload + ",\"side\":" + jsonstr(side)
+    payload := payload + ",\"zone\":{\"type\":" + jsonstr(zonetype)
+    payload := payload + ",\"high\":" + jsonnum(zonetop)
+    payload := payload + ",\"low\":" + jsonnum(zonebot)
+    payload := payload + ",\"midpoint\":" + jsonnum(midpoint)
+    payload := payload + ",\"freshness\":" + jsonstr(freshness)
+    payload := payload + ",\"touchCount\":" + str.tostring(touch)
+    payload := payload + ",\"qualityScore\":" + str.tostring(quality)
+    payload := payload + ",\"notes\":" + jsonstr("cluster " + parent + " contains " + childtfs + "; height " + jsonnum(zoneheight)) + "}"
+    payload := payload + tradefields
+    payload := payload + ",\"rejection\":{\"strength\":" + jsonstr(rejstrength) + ",\"notes\":" + jsonstr(rejnotes) + "}"
+    payload := payload + ",\"tape\":{\"alignment\":" + jsonstr(tapealignment(isdemand)) + ",\"notes\":" + jsonstr("chartBias=" + str.tostring(chartb) + ", bullRows=" + str.tostring(bullcount) + ", bearRows=" + str.tostring(bearcount) + ", composite=" + str.tostring(composite)) + "}"
+    payload := payload + ",\"marketStructure\":{\"trend\":" + jsonstr(markettrend()) + ",\"notes\":" + jsonstr("EMA tape structure only; no external market data attached") + "}"
+    payload := payload + ",\"notes\":" + jsonstr(eventtype + " from SND cluster script")
+    payload := payload + ",\"metadata\":{\"event\":" + jsonstr(eventtype)
+    payload := payload + ",\"tickerId\":" + jsonstr(syminfo.tickerid)
+    payload := payload + ",\"barTime\":" + str.tostring(time)
+    payload := payload + ",\"barIndex\":" + str.tostring(bar_index)
+    payload := payload + ",\"clusterParentTimeframe\":" + jsonstr(parent)
+    payload := payload + ",\"clusterChildren\":" + jsonstr(childtfs)
+    payload := payload + ",\"clusterExhausted\":" + jsonbool(exhausted)
+    payload := payload + ",\"clusterBroken\":" + jsonbool(broken)
+    payload := payload + "}}"
+    payload
+
+sendclusteralerts(array<sdzone> zones, bool isdemand) =>
+    if sendclusterwebhooks and barstate.isconfirmed and zones.size() > 0
+        for i = 0 to zones.size() - 1
+            z = zones.get(i)
+            if hasclusterdata(z)
+                overlapscluster = high >= z.clusterbot and low <= z.clustertop
+                entrypx = close
+                stoppx = isdemand ? z.clusterbot : z.clustertop
+                if alertclustercreated and not na(z.clusterlastcreatedbar) and z.clusterlastcreatedbar == bar_index
+                    alert(clusterpayload("cluster_created", isdemand, z.clustertop, z.clusterbot, z.clustertouchcount, z.origintf, z.clusterkids, z.isexhausted, z.clusterbroken, entrypx, stoppx, "weak", "cluster formed; no rejection required for this event"), alert.freq_all)
+                if alertclustertaps and not na(z.clusterlasttapbar) and z.clusterlasttapbar == bar_index
+                    alert(clusterpayload("cluster_tap", isdemand, z.clustertop, z.clusterbot, z.clustertouchcount, z.origintf, z.clusterkids, z.isexhausted, z.clusterbroken, entrypx, stoppx, "weak", "cluster touched; rejection not required for this event"), alert.freq_all)
+                if alertclusterrejections and overlapscluster and ((isdemand and bullrej) or (not isdemand and bearrej))
+                    alert(clusterpayload("cluster_rejection", isdemand, z.clustertop, z.clusterbot, z.clustertouchcount, z.origintf, z.clusterkids, z.isexhausted, z.clusterbroken, entrypx, stoppx, rejectionstrength(isdemand), "rejection candle matched configured wick/body/close filters"), alert.freq_all)
+                if alertclusterbreaks and not na(z.clusterlastbreakbar) and z.clusterlastbreakbar == bar_index
+                    alert(clusterpayload("cluster_break", isdemand, z.clustertop, z.clusterbot, z.clustertouchcount, z.origintf, z.clusterkids, z.isexhausted, z.clusterbroken, entrypx, stoppx, "weak", "cluster far side was broken by configured invalidation rule"), alert.freq_all)
+    0
+
+sendclusteralerts(demandzones, true)
+sendclusteralerts(supplyzones, false)
+
+if sendclusterwebhooks and alertclustersignals and longsignal and not na(pendinglongzonetop) and not na(pendinglongzonebot)
+    alert(clusterpayload("long_signal", true, pendinglongzonetop, pendinglongzonebot, pendinglongzonetaps, pendinglongzonetf, pendinglongzonekids, pendinglongzoneexhausted, pendinglongzonebroken, close, pendinglongstop, rejectionstrength(true), "trigger close confirmed above rejection candle high with tape filter"), alert.freq_all)
+
+if sendclusterwebhooks and alertclustersignals and shortsignal and not na(pendingshortzonetop) and not na(pendingshortzonebot)
+    alert(clusterpayload("short_signal", false, pendingshortzonetop, pendingshortzonebot, pendingshortzonetaps, pendingshortzonetf, pendingshortzonekids, pendingshortzoneexhausted, pendingshortzonebroken, close, pendingshortstop, rejectionstrength(false), "trigger close confirmed below rejection candle low with tape filter"), alert.freq_all)
+
+plotshape(showsignals and longsignal, "LONG signal", style = shape.labelup, location = location.belowbar, color = color.new(#26a69a, 0), text = "LONG", textcolor = color.white, size = size.small)
+plotshape(showsignals and shortsignal, "SHORT signal", style = shape.labeldown, location = location.abovebar, color = color.new(#ef5350, 0), text = "SHORT", textcolor = color.white, size = size.small)
+
+var table tape = table.new(position.top_right, 2, 9, border_width = 1, frame_color = color.new(color.gray, 50))
+
+if showtape and barstate.islast
+    headerbg = color.new(color.gray, 70)
+    txtsize  = size.small
+    trendhdr = "ema" + str.tostring(tapeemalen) + (tapeconfirmed ? " c" : "")
+
+    table.cell(tape, 0, 0, "tf",    bgcolor = headerbg, text_color = color.white, text_size = txtsize)
+    table.cell(tape, 1, 0, trendhdr, bgcolor = headerbg, text_color = color.white, text_size = txtsize)
+
+    row = 1
+    if tapeshowchart
+        table.cell(tape, 0, row, fmttf(timeframe.period), text_color = color.white, text_size = txtsize)
+        table.cell(tape, 1, row, biassym(chartb), bgcolor = biascol(chartb), text_color = color.white, text_size = txtsize)
+        row += 1
+
+    table.cell(tape, 0, row, fmttf(htftf1), text_color = color.white, text_size = txtsize)
+    table.cell(tape, 1, row, biassym(b1),   bgcolor = biascol(b1), text_color = color.white, text_size = txtsize)
+    row += 1
+    table.cell(tape, 0, row, fmttf(htftf2), text_color = color.white, text_size = txtsize)
+    table.cell(tape, 1, row, biassym(b2),   bgcolor = biascol(b2), text_color = color.white, text_size = txtsize)
+    row += 1
+    table.cell(tape, 0, row, fmttf(htftf3), text_color = color.white, text_size = txtsize)
+    table.cell(tape, 1, row, biassym(b3),   bgcolor = biascol(b3), text_color = color.white, text_size = txtsize)
+    row += 1
+    table.cell(tape, 0, row, fmttf(htftf4), text_color = color.white, text_size = txtsize)
+    table.cell(tape, 1, row, biassym(b4),   bgcolor = biascol(b4), text_color = color.white, text_size = txtsize)
+    row += 1
+    table.cell(tape, 0, row, fmttf(htftf5), text_color = color.white, text_size = txtsize)
+    table.cell(tape, 1, row, biassym(b5),   bgcolor = biascol(b5), text_color = color.white, text_size = txtsize)
+    row += 1
+    table.cell(tape, 0, row, fmttf(htftf6), text_color = color.white, text_size = txtsize)
+    table.cell(tape, 1, row, biassym(b6),   bgcolor = biascol(b6), text_color = color.white, text_size = txtsize)
+    row += 1
+
+    table.cell(tape, 0, row, "bias",             bgcolor = headerbg, text_color = color.white, text_size = txtsize)
+    table.cell(tape, 1, row, biassym(composite), bgcolor = biascol(composite), text_color = color.white, text_size = txtsize)
+
+    if not tapeshowchart
+        table.cell(tape, 0, 8, "", bgcolor = color.new(color.black, 100), text_color = color.new(color.white, 100), text_size = txtsize)
+        table.cell(tape, 1, 8, "", bgcolor = color.new(color.black, 100), text_color = color.new(color.white, 100), text_size = txtsize)
+

@@ -52,3 +52,21 @@ Use JSON in the alert message. Example:
 ```
 
 Reviews are appended to `data/reviews.jsonl`. Raw accepted webhook payloads are appended to `data/alerts.jsonl`.
+
+## Pine Script
+
+The copied TradingView script lives at `pine/snd-ai-reviewer.pine`.
+
+Use TradingView's alert condition:
+
+```txt
+Any alert() function call
+```
+
+Set the webhook URL to:
+
+```txt
+http://<your-public-tunnel>/webhooks/tradingview
+```
+
+The script sends structured JSON for cluster taps, cluster rejections, cluster breaks, and confirmed LONG/SHORT signals.

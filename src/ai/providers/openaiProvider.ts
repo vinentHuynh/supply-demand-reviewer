@@ -18,7 +18,6 @@ export class OpenAIReviewProvider implements SetupReviewProvider {
   async reviewSetup(setup: TradingViewSetup) {
     const completion = await this.client.chat.completions.create({
       model: this.model,
-      temperature: 0.1,
       response_format: { type: "json_object" },
       messages: buildSetupReviewMessages(setup)
     });

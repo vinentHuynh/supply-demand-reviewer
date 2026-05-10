@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { Router } from "express";
 import { env } from "../config/env.js";
-import { reviewSetup } from "../ai/reviewSetup.js";
+import { reviewSetupWithFallback } from "../ai/reviewSetup.js";
 import { sendDiscordAlert } from "../discord/sendDiscordAlert.js";
 import { saveReceivedSetup, saveReview } from "../storage/saveReview.js";
 import { TradingViewSetupSchema, type ReceivedSetupEvent } from "../types/setup.js";
@@ -32,7 +32,8 @@ export function createTradingViewWebhookRouter(): Router {
     let reviewSummary: { verdict: string; score: number; provider: string; model: string } | undefined;
 
     try {
-      const review = await reviewSetup(event.setup);
+      const { review, warnings: reviewWarnings } = await reviewSetupWithFallback(event.setup);
+      warnings.push(...reviewWarnings);
       await saveReview(event, review);
       reviewSummary = {
         verdict: review.verdict,
