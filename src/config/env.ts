@@ -44,10 +44,14 @@ export const env = {
   aiProvider: readAiProvider(),
   openai: {
     apiKey: process.env.OPENAI_API_KEY,
-    model: process.env.OPENAI_MODEL ?? "gpt-5.5"
+    model: process.env.OPENAI_MODEL ?? "gpt-5.4-mini"
   },
   discord: {
     webhookUrl: process.env.DISCORD_WEBHOOK_URL
+  },
+  webhook: {
+    secret: process.env.WEBHOOK_SECRET?.trim() || undefined,
+    dedupeWindowMs: readInt("WEBHOOK_DEDUPE_MS", 10 * 60 * 1000)
   },
   storage: {
     dataDir,

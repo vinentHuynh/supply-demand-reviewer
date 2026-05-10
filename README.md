@@ -16,6 +16,12 @@ The server listens on `http://localhost:8787` by default.
 - `GET /health`
 - `POST /webhooks/tradingview`
 
+## Webhook Auth
+
+Set `WEBHOOK_SECRET` in `.env` and append `?token=<secret>` to the TradingView webhook URL. When unset, the endpoint is open (dev only).
+
+Duplicate alerts within `WEBHOOK_DEDUPE_MS` (default 10 min) are dropped. Dedupe uses `alertId` if provided, otherwise a sha256 of the payload.
+
 ## TradingView Alert Payload
 
 Use JSON in the alert message. Example:

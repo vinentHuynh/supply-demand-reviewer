@@ -59,6 +59,10 @@ export class LocalStrictProvider implements SetupReviewProvider {
     const boundedScore = Math.max(0, Math.min(100, score));
     const verdict = boundedScore >= 78 ? "pass" : boundedScore >= 55 ? "watch" : "reject";
 
+    if (reasonsAgainst.length === 0) {
+      reasonsAgainst.push("No structural objections from local rules, but live tape and execution must still be verified before entry.");
+    }
+
     return SetupReviewSchema.parse({
       provider: this.name,
       model: this.model,

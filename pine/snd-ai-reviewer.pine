@@ -81,6 +81,8 @@ alertclusterrejections = input.bool(true, "alert every cluster rejection",    gr
 alertclusterbreaks    = input.bool(true,  "alert every cluster break",        group = g8)
 alertclustersignals   = input.bool(true,  "alert confirmed LONG/SHORT signal", group = g8)
 alerttargetrr         = input.float(2.0,  "alert target R multiple",          minval = 0.5, maxval = 10.0, step = 0.25, group = g8)
+sendtestwebhook       = input.bool(false, "send one test webhook",            group = g8, tooltip = "turn on, create an Any alert() function call alert, then wait for the next confirmed bar. turn off/on again to resend.")
+testwebhookside       = input.string("long", "test webhook side",             options = ["long", "short"], group = g8)
 
 // ==========================================================================
 // helpers
@@ -1074,6 +1076,17 @@ sendclusteralerts(array<sdzone> zones, bool isdemand) =>
 
 sendclusteralerts(demandzones, true)
 sendclusteralerts(supplyzones, false)
+
+var bool testwebhooksent = false
+if not sendtestwebhook
+    testwebhooksent := false
+
+if sendclusterwebhooks and sendtestwebhook and not testwebhooksent and barstate.isconfirmed
+    testislong = testwebhookside == "long"
+    teststop = testislong ? low - syminfo.mintick : high + syminfo.mintick
+    testnote = "manual TradingView webhook test; disable send one test webhook after receipt"
+    alert(clusterpayload("manual_test", testislong, high, low, 0, timeframe.period, "manual-test", false, false, close, teststop, "moderate", testnote), alert.freq_all)
+    testwebhooksent := true
 
 if sendclusterwebhooks and alertclustersignals and longsignal and not na(pendinglongzonetop) and not na(pendinglongzonebot)
     alert(clusterpayload("long_signal", true, pendinglongzonetop, pendinglongzonebot, pendinglongzonetaps, pendinglongzonetf, pendinglongzonekids, pendinglongzoneexhausted, pendinglongzonebroken, close, pendinglongstop, rejectionstrength(true), "trigger close confirmed above rejection candle high with tape filter"), alert.freq_all)
